@@ -7,7 +7,7 @@
   <title>Виртуальный стол — пульт мастера</title>
   <meta name="description" content="Пульт мастера для ДнД: карты, рисунок, туман войны и отдельный экран игрового стола.">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="css/app.css?v=10">
+  <link rel="stylesheet" href="css/app.css?v=12">
 </head>
 <body>
   <div class="app">
@@ -29,6 +29,7 @@
           <div class="slide-actions">
             <button class="btn primary" id="showSlide" type="button" disabled>Показать игрокам</button>
             <button class="btn" id="blackoutBtn" type="button" aria-pressed="false" title="Скрыть картину на экране игроков">Погасить</button>
+            <button class="btn" id="sessionViewBtn" type="button" aria-pressed="false" title="Смотреть карту как игроки">Вид мастера</button>
           </div>
           <span id="tableSlideNote">Игроки пока ничего не видят</span>
         </div>
@@ -126,10 +127,9 @@
 
       <aside class="panel right">
         <div class="side-tabs" role="tablist" aria-label="Панель стола">
-          <button class="side-tab" type="button" data-side="tools" aria-pressed="true">Рисунок</button>
+          <button class="side-tab" type="button" data-side="tools" aria-pressed="true">Рисовать</button>
           <button class="side-tab" type="button" data-side="plan" aria-pressed="false">Чертёж</button>
-          <button class="side-tab" type="button" data-side="scene" aria-pressed="false">Сцена</button>
-          <button class="side-tab" type="button" data-side="grid" aria-pressed="false">Сетка</button>
+          <button class="side-tab" type="button" data-side="scene" aria-pressed="false">Сессия</button>
           <button class="side-tab" type="button" data-side="tokens" aria-pressed="false">Объекты</button>
         </div>
         <p class="note tool-hint" id="toolHint"></p>
@@ -138,15 +138,26 @@
           <div class="tool-list" id="tools">
             <button class="tool tool-wide" type="button" data-tool="move" aria-pressed="true"><span class="tool-name">Двигать <kbd>V</kbd></span></button>
             <button class="tool" type="button" data-tool="draw" aria-pressed="false"><span class="tool-name">Кисть <kbd>B</kbd></span></button>
-            <button class="tool" type="button" data-tool="erase" aria-pressed="false"><span class="tool-name">Ластик <kbd>E</kbd></span></button>
+            <button class="tool" type="button" data-tool="erase" aria-pressed="false"><span class="tool-name">Ластик <kbd>R</kbd></span></button>
             <button class="tool" type="button" data-tool="fog" aria-pressed="false"><span class="tool-name">Туман <kbd>F</kbd></span></button>
-            <button class="tool" type="button" data-tool="reveal" aria-pressed="false"><span class="tool-name">Открыть <kbd>R</kbd></span></button>
+            <button class="tool" type="button" data-tool="reveal" aria-pressed="false"><span class="tool-name">Открыть <kbd>E</kbd></span></button>
+            <button class="tool" type="button" data-tool="pin" aria-pressed="false"><span class="tool-name">Буллавка</span></button>
           </div>
           <div class="stack" id="brushSection">
             <div class="swatches" id="swatches"></div>
             <label class="field" id="sizeField"><span id="sizeLabel"></span>
               <input id="brushSize" type="range" min="0.002" max="0.08" step="0.001" value="0.018">
             </label>
+          </div>
+          <div class="card" id="fogShapeCard" hidden>
+            <h3>Форма тумана</h3>
+            <div class="segment" id="fogShapeBox">
+              <button class="btn" type="button" data-fog-shape="brush" aria-pressed="true">Кисть</button>
+              <button class="btn" type="button" data-fog-shape="rect" aria-pressed="false">Прямоугольник</button>
+              <button class="btn" type="button" data-fog-shape="lasso" aria-pressed="false">Лассо</button>
+              <button class="btn" type="button" data-fog-shape="room" aria-pressed="false">Комната</button>
+            </div>
+            <p class="note">Alt во время штриха меняет накрыть ↔ открыть. Для комнаты кликните внутри стен чертежа.</p>
           </div>
         </div>
 
@@ -156,7 +167,7 @@
             <button class="btn" id="undoBtn" type="button">Отменить</button>
             <button class="btn" id="redoBtn" type="button">Повторить</button>
             <button class="btn" id="clearDraw" type="button">Стереть рисунок</button>
-            <button class="btn" id="fillFog" type="button">Залить туманом</button>
+            <button class="btn" id="fillFog" type="button">Накрыть всё</button>
             <button class="btn" id="clearFog" type="button">Убрать туман</button>
           </div>
         </div>
@@ -176,10 +187,12 @@
           <summary>Клавиши</summary>
           <ul>
             <li>1 2 3 — стол, заметки, кубики</li>
-            <li>V B E F R — рисунок, W O C J D — чертёж, P — указка, L — шаблоны</li>
+            <li>V B E F R — рисунок, W O C J — чертёж, P — указка, L — шаблоны</li>
+            <li>D — вид как у игроков, H удерживать — быстрый превью</li>
+            <li>Space — команды, Tab — всё на карте</li>
             <li>Delete убирает выбранную стену, дверь, комнату или штамп</li>
             <li>Ctrl+Z — отменить, Ctrl+Y — повторить</li>
-            <li>G — сетка, M — прилипание, H — погасить стол, T — следующий ход</li>
+            <li>G — сетка, M — прилипание, T — следующий ход</li>
             <li>Клавиши срабатывают и на русской раскладке</li>
             <li>← → — карта только у мастера</li>
             <li>Двойной щелчок по карте или «Показать игрокам» — на стол</li>
@@ -236,7 +249,7 @@
               <button class="tool" type="button" data-tool="floor" aria-pressed="false"><span class="tool-name">Пол <kbd>J</kbd></span></button>
             </div>
             <div class="segment">
-              <button class="btn" id="doorTool" type="button" data-tool="door" aria-pressed="false">Дверь <kbd>D</kbd></button>
+              <button class="btn" id="doorTool" type="button" data-tool="door" aria-pressed="false">Дверь</button>
               <button class="btn" id="windowTool" type="button" data-tool="window" aria-pressed="false">Окно</button>
               <button class="btn" id="grateTool" type="button" data-tool="grate" aria-pressed="false">Решётка</button>
               <button class="btn" id="secretTool" type="button" data-tool="secret" aria-pressed="false">Секрет</button>
@@ -294,6 +307,13 @@
 
         <div class="side-pane" data-side-pane="scene" hidden>
           <div class="card">
+            <h3>Камера игроков</h3>
+            <label class="check"><input id="cameraFollow" type="checkbox"> Камера стола следует пульту</label>
+            <label class="check"><input id="cameraPaused" type="checkbox"> Пауза камеры</label>
+            <button class="btn block" id="cameraFitAll" type="button">Показать целиком</button>
+            <p class="note">Пока следует, зум и сдвиг пульта уходят на экран игроков. Пауза держит их кадр, но токены и туман обновляются.</p>
+          </div>
+          <div class="card">
             <h3>Показать место</h3>
             <div class="tool-list">
               <button class="tool" type="button" data-tool="pointer" aria-pressed="false"><span class="tool-name">Указка <kbd>P</kbd></span></button>
@@ -322,6 +342,11 @@
             </div>
             <button class="btn block" id="initiativeFromTokens" type="button">Добавить выбранные</button>
             <p class="note">На стол уходит имя текущего хода и кольцо на фигуре. Отмеченный ход игроки не видят.</p>
+          </div>
+          <div class="card" id="rosterBox">
+            <h3>Всё на карте <kbd>Tab</kbd></h3>
+            <input id="rosterSearch" type="search" placeholder="Фильтр объектов и булавок" aria-label="Фильтр списка на карте">
+            <div id="rosterList" class="roster-list"></div>
           </div>
         </div>
 
@@ -375,6 +400,7 @@
         </div>
 
         <div class="side-pane" id="tokenPanel" data-side-pane="tokens" hidden>
+          <p class="note">Сетка клеток — клавиша <kbd>G</kbd> или команды Space.</p>
           <section class="object-block">
             <h3>На карте</h3>
             <button class="btn block" id="uploadToken" type="button">Поставить изображение</button>
@@ -413,6 +439,9 @@
                   </label>
                 </div>
                 <label class="check"><input id="tokenHpPublic" type="checkbox"> Полоску видно игрокам</label>
+                <label class="field">Временные HP
+                  <input id="tokenTempHp" type="number" min="0" max="9999" step="1" aria-label="Временные хиты">
+                </label>
                 <label class="field">Размер на сетке
                   <select id="tokenSize">
                     <option value="">Свой</option>
@@ -427,6 +456,14 @@
                 <label class="field">Едет вместе с
                   <select id="tokenParent" aria-label="Привязка к другому объекту"></select>
                 </label>
+                <div class="condition-box">
+                  <p class="note">Состояния</p>
+                  <div class="condition-list" id="tokenConditions"></div>
+                </div>
+                <div class="row">
+                  <button class="btn" id="tokenKill" type="button">Повержен</button>
+                  <button class="btn" id="tokenReset" type="button">Восстановить</button>
+                </div>
               </div>
               <details class="fold">
                 <summary>Размер, поворот и фон</summary>
@@ -648,16 +685,34 @@
       </div>
     </div>
   </div>
+  <div class="modal" id="gridFitModal" hidden>
+    <div class="modal-card">
+      <p id="gridFitText">Похоже, на карте квадратная сетка. Принять подгонку?</p>
+      <div class="row">
+        <button class="btn" id="gridFitCancel" type="button">Оставить как есть</button>
+        <button class="btn primary" id="gridFitOk" type="button">Принять</button>
+      </div>
+    </div>
+  </div>
+  <div class="context-menu" id="tokenMenu" hidden></div>
+  <div class="hp-pop" id="hpPop" hidden>
+    <input id="hpPopInput" type="text" maxlength="12" aria-label="Изменить здоровье" placeholder="−7 или 12">
+  </div>
+  <div class="command-palette" id="commandPalette" hidden>
+    <input id="commandInput" type="search" placeholder="Команда…" aria-label="Команды">
+    <ul id="commandList"></ul>
+  </div>
 
   <div class="key-reaction" id="keyReaction" hidden><kbd></kbd><span></span></div>
 
-  <script src="js/db.js?v=10"></script>
-  <script src="js/bus.js?v=10"></script>
-  <script src="js/paint.js?v=10"></script>
-  <script src="js/media.js?v=10"></script>
-  <script src="js/play.js?v=10"></script>
-  <script src="js/lexicon.js?v=10"></script>
-  <script src="js/desk.js?v=10"></script>
-  <script src="js/gm.js?v=10"></script>
+  <script src="js/db.js?v=12"></script>
+  <script src="js/bus.js?v=12"></script>
+  <script src="js/paint.js?v=12"></script>
+  <script src="js/media.js?v=12"></script>
+  <script src="js/play.js?v=12"></script>
+  <script src="js/gridfit.js?v=12"></script>
+  <script src="js/lexicon.js?v=12"></script>
+  <script src="js/desk.js?v=12"></script>
+  <script src="js/gm.js?v=12"></script>
 </body>
 </html>

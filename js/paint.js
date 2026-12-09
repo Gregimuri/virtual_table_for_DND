@@ -109,9 +109,10 @@ const VTTPaint = (() => {
           erase: !!op.erase,
         });
       }
-      if (op.op === 'poly' && op.erase && Array.isArray(op.points) && op.points.length > 2) {
+      if (op.op === 'poly' && Array.isArray(op.points) && op.points.length > 2) {
         ctx.save();
-        ctx.globalCompositeOperation = 'destination-out';
+        ctx.globalCompositeOperation = op.erase ? 'destination-out' : 'source-over';
+        ctx.fillStyle = '#000000';
         ctx.beginPath();
         op.points.forEach((point, index) => {
           const px = point[0] * ctx.canvas.width;
@@ -124,6 +125,23 @@ const VTTPaint = (() => {
         ctx.restore();
       }
     });
+  }
+
+  function paintFogPoly(ctx, points, erase) {
+    if (!ctx || !Array.isArray(points) || points.length < 3) return;
+    ctx.save();
+    ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
+    ctx.fillStyle = '#000000';
+    ctx.beginPath();
+    points.forEach((point, index) => {
+      const px = point[0] * ctx.canvas.width;
+      const py = point[1] * ctx.canvas.height;
+      if (index) ctx.lineTo(px, py);
+      else ctx.moveTo(px, py);
+    });
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
   }
 
   function keyLight(imageData, threshold) {
@@ -287,6 +305,7 @@ const VTTPaint = (() => {
     drawSegment,
     replayDraw,
     replayFog,
+    paintFogPoly,
     keyLight,
     keyColor,
     cutBlob,

@@ -34,6 +34,70 @@
   let mapId = null;
   let live = null;
   let applying = false;
+  let fittedSize = { w: 0, h: 0 };
+  let heldCamera = null;
+
+  function cameraOf() {
+    return VTTPlay.normalizeCamera(scene.camera);
+  }
+
+  function applyCameraTransform() {
+    const cam = cameraOf();
+    const follow = cam.follow && !cam.paused;
+    let view = cam;
+    if (!follow) {
+      if (cam.follow && cam.paused && heldCamera) view = heldCamera;
+      else {
+        ui.board.style.transform = '';
+        const note = document.getElementById('cameraPausedNote');
+        if (note) note.hidden = true;
+        return;
+      }
+    } else {
+      heldCamera = { x: cam.x, y: cam.y, zoom: cam.zoom };
+    }
+    const zoom = Math.max(1, Number(view.zoom) || 1);
+    const boardW = fittedSize.w || ui.board.clientWidth;
+    const boardH = fittedSize.h || ui.board.clientHeight;
+    const stageW = window.innerWidth;
+    const stageH = window.innerHeight;
+    const cx = boardW * (Number(view.x) || 0.5);
+    const cy = boardH * (Number(view.y) || 0.5);
+    const tx = stageW / 2 - cx * zoom;
+    const ty = stageH / 2 - cy * zoom;
+    ui.board.style.transformOrigin = '0 0';
+    ui.board.style.transform = `translate(${tx}px, ${ty}px) scale(${zoom})`;
+    let note = document.getElementById('cameraPausedNote');
+    if (!note) {
+      note = document.createElement('div');
+      note.id = 'cameraPausedNote';
+      note.className = 'camera-paused-note';
+      note.textContent = 'Камера на паузе';
+      document.body.appendChild(note);
+    }
+    note.hidden = !(cam.follow && cam.paused);
+  }
+
+  function renderPins() {
+    let layer = ui.markerLayer.querySelector('.pin-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.className = 'pin-layer';
+      ui.markerLayer.appendChild(layer);
+    }
+    layer.textContent = '';
+    const id = shownMapId();
+    (scene.pins || []).forEach((pin) => {
+      if (!pin || pin.mapId !== id || !pin.showOnTable) return;
+      const el = document.createElement('div');
+      el.className = 'map-pin-marker on-table';
+      el.style.left = `${pin.x * 100}%`;
+      el.style.top = `${pin.y * 100}%`;
+      el.title = pin.title || 'Заметка';
+      el.textContent = '📍';
+      layer.appendChild(el);
+    });
+  }
 
   function shownMedia() {
     return ui.mapVideo.hidden ? ui.mapImage : ui.mapVideo;
@@ -59,6 +123,7 @@
     if (!frame) return;
     resetMapMediaBox();
     const fitted = VTTPaint.contain(window.innerWidth, window.innerHeight, frame.w, frame.h);
+    fittedSize = { w: fitted.w, h: fitted.h };
     ui.board.style.width = `${fitted.w}px`;
     ui.board.style.height = `${fitted.h}px`;
     const size = VTTPaint.canvasSize(frame.w, frame.h, 4096);
@@ -76,7 +141,9 @@
       ui.shapeLayer.width = size.w;
       ui.shapeLayer.height = size.h;
     }
+    applyCameraTransform();
     replay();
+    renderPins();
   }
 
   function shownMapId() {
@@ -273,6 +340,8 @@
       const stored = await VTTDB.getScene();
       if (!stored) return;
       scene = stored;
+      scene.camera = VTTPlay.normalizeCamera(scene.camera);
+      scene.pins = VTTPlay.normalizePins(scene.pins);
       ui.board.classList.toggle('pixelated', !!scene.pixelated);
       if (reloadMap) {
         mapId = null;
@@ -305,6 +374,8 @@
       }
       VTTMedia.applyPlayback(ui.mapVideo, scene);
       await syncTokens();
+      applyCameraTransform();
+      renderPins();
       const mapNow = shownMapId();
       ui.faCredit.hidden = !(scene.tokens || []).some((token) => token.mapId === mapNow && token.fa);
     } finally {
@@ -390,6 +461,10 @@
 
   VTTBus.on((msg) => {
     if (msg.type === 'scene') applyScene(!!msg.reloadMap);
+    if (msg.type === 'camera' && msg.camera) {
+      scene.camera = VTTPlay.normalizeCamera(msg.camera);
+      applyCameraTransform();
+    }
     if (msg.type === 'live-start') onLiveStart(msg);
     if (msg.type === 'live') onLive(msg);
     if (msg.type === 'token-pose') onPose(msg);

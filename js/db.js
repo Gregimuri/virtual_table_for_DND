@@ -81,6 +81,8 @@ const VTTDB = (() => {
       openings: [],
       labels: [],
       flights: [],
+      pins: [],
+      camera: { x: 0.5, y: 0.5, zoom: 1, follow: false, paused: false },
       initiative: { items: [], index: 0 },
       card: null,
       blackout: false,

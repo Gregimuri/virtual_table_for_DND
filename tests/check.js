@@ -9,7 +9,7 @@ function fail(message) {
   failures.push(message);
 }
 
-['js/db.js', 'js/bus.js', 'js/paint.js', 'js/media.js', 'js/play.js', 'js/lexicon.js', 'js/desk.js', 'js/gm.js', 'js/table.js'].forEach((file) => {
+['js/db.js', 'js/bus.js', 'js/paint.js', 'js/media.js', 'js/play.js', 'js/gridfit.js', 'js/lexicon.js', 'js/desk.js', 'js/gm.js', 'js/table.js'].forEach((file) => {
   const result = spawnSync(process.execPath, ['--check', path.join(root, file)], { encoding: 'utf8' });
   if (result.status !== 0) fail(`${file}: ${result.stderr || result.stdout || 'syntax error'}`);
 });
@@ -35,6 +35,8 @@ const tableIds = idsOf('table.html');
   'tokenSize', 'tokenHp', 'tokenHidden', 'recentMaps', 'planLayer', 'wallTool', 'visionShow', 'visionClear', 'floorKind', 'wallsBlock',
   'pathRadius', 'exportPlan', 'redoBtn', 'labelText', 'ngonSides', 'tokenBack', 'backLayer', 'floorLayer',
   'faKind', 'faFolderBtn', 'faZipBtn', 'faFolder', 'faZip',
+  'sessionViewBtn', 'cameraFollow', 'cameraPaused', 'cameraFitAll', 'fogShapeCard', 'rosterList', 'rosterSearch',
+  'tokenMenu', 'hpPop', 'hpPopInput', 'commandPalette', 'commandInput', 'commandList', 'gridFitModal', 'gridFitOk', 'tokenTempHp', 'tokenConditions', 'tokenKill', 'tokenReset',
 ].forEach((id) => {
   if (!indexIds.has(id)) fail(`index.html: нет #${id}`);
 });
@@ -170,13 +172,32 @@ const piece = { back: 1, hidden: 0, locked: 0, fa: 'asset' };
 plan.normalizeToken(piece);
 if (piece.back !== true) fail('объект не остаётся под сеткой');
 if (piece.fa !== 'asset') fail('пометка Forgotten Adventures не сохраняется');
+if (!Array.isArray(piece.conditions)) fail('у объекта нет списка состояний');
+if (piece.tempHp !== null) fail('пустые временные HP должны быть null');
+const cam = plan.normalizeCamera({});
+if (cam.x !== 0.5 || cam.zoom !== 1 || cam.follow !== false || cam.paused !== false) fail('камера по умолчанию собрана неверно');
+const pins = plan.normalizePins([{ id: 'p1', mapId: 'm', x: 0.2, y: 1.4, title: 'A'.repeat(100), showOnTable: 1 }]);
+if (pins.length !== 1 || pins[0].y !== 1 || pins[0].title.length !== 80 || !pins[0].showOnTable) fail('булавки нормализуются неверно');
+if (!plan.CONDITIONS.includes('Отравленный')) fail('нет базовых состояний');
 if (plan.faCells(200, 200) !== 1 || plan.faCells(400, 200) !== 2 || plan.faCells(400, 400) !== 1 || plan.faCells(250, 200) !== 1.25) {
   fail('размер элемента Forgotten Adventures считается не по клетке');
 }
+const gmSrcCheck = fs.readFileSync(path.join(root, 'js/gm.js'), 'utf8');
+if (!gmSrcCheck.includes('setSessionView') || !gmSrcCheck.includes('pushFogPoly') || !gmSrcCheck.includes('openTokenMenu')) {
+  fail('js/gm.js: нет session view / fog poly / token menu');
+}
+if (!gmSrcCheck.includes('syncCameraFromView') || !gmSrcCheck.includes('maybeFitGrid') || !gmSrcCheck.includes('renderRoster')) {
+  fail('js/gm.js: нет камеры / автосетки / roster');
+}
+const tableSrc = fs.readFileSync(path.join(root, 'js/table.js'), 'utf8');
+if (!tableSrc.includes('applyCameraTransform') || !tableSrc.includes('renderPins')) fail('js/table.js: нет камеры или булавок');
+if (!fs.existsSync(path.join(root, 'js/gridfit.js'))) fail('нет js/gridfit.js');
+if (!readme.includes('Камера стола следует') || !readme.includes('Всё на карте')) fail('README не описывает камеру или roster');
 const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 if (!indexHtml.includes('https://www.forgotten-adventures.net/')) fail('нет ссылки на Forgotten Adventures');
 if (!indexHtml.includes('не разрешает вкладывать')) fail('нет пояснения, что картинки не вкладываются в программу');
 if (!indexHtml.includes('js/lexicon.js')) fail('поиск объектов не подключает словарь');
+if (!indexHtml.includes('js/gridfit.js')) fail('index.html: нет js/gridfit.js');
 
 const lexContext = {};
 require('vm').createContext(lexContext);

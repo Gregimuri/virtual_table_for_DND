@@ -28,25 +28,70 @@ const VTTPlay = (() => {
     };
   }
 
+  const CONDITIONS = ['Отравленный', 'Сбитый', 'Оглохший', 'Недееспособный', 'Невидимый', 'Удерживаемый'];
+
   function normalizeToken(token) {
     if (!token || typeof token !== 'object') return token;
     const sizes = Object.keys(SIZES);
     const modes = ['hidden', 'gm', 'table'];
     const hp = token.hp == null || token.hp === '' ? null : Math.max(0, Math.round(Number(token.hp) || 0));
     const hpMax = token.hpMax == null || token.hpMax === '' ? null : Math.max(0, Math.round(Number(token.hpMax) || 0));
+    const tempHp = token.tempHp == null || token.tempHp === '' ? null : Math.max(0, Math.round(Number(token.tempHp) || 0));
     token.hidden = !!token.hidden;
     token.locked = !!token.locked;
     token.back = !!token.back;
+    token.dead = !!token.dead;
     token.fa = token.fa === 'asset' || token.fa === 'token' ? token.fa : '';
     token.nameMode = modes.includes(token.nameMode) ? token.nameMode : 'hidden';
     token.hp = hp;
     token.hpMax = hpMax;
+    token.tempHp = tempHp;
     token.hpPublic = !!token.hpPublic;
     token.size = sizes.includes(token.size) ? token.size : '';
     token.parentId = token.parentId || null;
     token.stat = cleanStat(token.stat);
     token.noteId = token.noteId || null;
+    const raw = Array.isArray(token.conditions) ? token.conditions : [];
+    token.conditions = raw
+      .map((item) => String(item || '').trim().slice(0, 40))
+      .filter(Boolean)
+      .slice(0, 8);
     return token;
+  }
+
+  function defaultCamera() {
+    return { x: 0.5, y: 0.5, zoom: 1, follow: false, paused: false };
+  }
+
+  function normalizeCamera(camera) {
+    const src = camera && typeof camera === 'object' ? camera : {};
+    return {
+      x: Math.max(0, Math.min(1, Number(src.x) || 0.5)),
+      y: Math.max(0, Math.min(1, Number(src.y) || 0.5)),
+      zoom: Math.max(1, Math.min(6, Number(src.zoom) || 1)),
+      follow: !!src.follow,
+      paused: !!src.paused,
+    };
+  }
+
+  function normalizePin(pin) {
+    if (!pin || !pin.id) return null;
+    const x = Number(pin.x);
+    const y = Number(pin.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return {
+      id: String(pin.id),
+      mapId: pin.mapId || null,
+      x: Math.max(0, Math.min(1, x)),
+      y: Math.max(0, Math.min(1, y)),
+      noteId: pin.noteId || null,
+      title: String(pin.title || '').slice(0, 80),
+      showOnTable: !!pin.showOnTable,
+    };
+  }
+
+  function normalizePins(list) {
+    return (Array.isArray(list) ? list : []).map(normalizePin).filter(Boolean).slice(0, 120);
   }
 
   function scaleForSize(size, grid) {
@@ -194,6 +239,8 @@ const VTTPlay = (() => {
   }
 
   function syncChrome(el, token, mode) {
+    el.classList.toggle('is-dead', !!token.dead);
+    el.classList.toggle('is-hidden-token', !!token.hidden && mode === 'gm');
     let name = el.querySelector('.token-name');
     if (!name) {
       name = document.createElement('div');
@@ -216,10 +263,37 @@ const VTTPlay = (() => {
     const value = Number(token.hp);
     const showHp = max > 0 && token.hp != null && (mode === 'gm' || token.hpPublic);
     hp.hidden = !showHp;
-    if (!showHp) return;
-    const pct = Math.max(0, Math.min(1, value / max));
-    hp.dataset.band = pct > 0.5 ? 'ok' : pct > 0.25 ? 'mid' : 'low';
-    hp.querySelector('span').style.width = `${pct * 100}%`;
+    if (showHp) {
+      const pct = Math.max(0, Math.min(1, value / max));
+      hp.dataset.band = pct > 0.5 ? 'ok' : pct > 0.25 ? 'mid' : 'low';
+      hp.querySelector('span').style.width = `${pct * 100}%`;
+    }
+    let badges = el.querySelector('.token-conditions');
+    if (!badges) {
+      badges = document.createElement('div');
+      badges.className = 'token-conditions';
+      el.appendChild(badges);
+    }
+    const list = Array.isArray(token.conditions) ? token.conditions : [];
+    const showBadges = list.length && (mode === 'gm' || !token.hidden);
+    badges.hidden = !showBadges;
+    badges.textContent = '';
+    if (showBadges) {
+      list.slice(0, 4).forEach((item) => {
+        const mark = document.createElement('span');
+        mark.textContent = item.slice(0, 1);
+        mark.title = item;
+        badges.appendChild(mark);
+      });
+    }
+    let skull = el.querySelector('.token-dead');
+    if (!skull) {
+      skull = document.createElement('div');
+      skull.className = 'token-dead';
+      skull.textContent = '†';
+      el.appendChild(skull);
+    }
+    skull.hidden = !token.dead;
   }
 
   function placeRing(layer, token) {
@@ -1569,9 +1643,14 @@ const VTTPlay = (() => {
 
   return {
     SIZES,
+    CONDITIONS,
     colsOf,
     cleanStat,
     normalizeToken,
+    defaultCamera,
+    normalizeCamera,
+    normalizePin,
+    normalizePins,
     scaleForSize,
     faCells,
     snapPoint,

@@ -78,6 +78,9 @@
     corridorWidth: 1,
     pathRadius: 0.5,
     planDiv: 1,
+    fogShape: 'brush',
+    sessionView: false,
+    sessionHold: false,
     ngonSides: 6,
     stairSteps: 4,
     rough: false,
@@ -118,6 +121,9 @@
   let tokenGesture = null;
   let liveBatch = [];
   let liveFrame = 0;
+  let fogDraft = null;
+  let cameraTimer = 0;
+  let pendingGridFit = null;
 
   function toast(text) {
     ui.toast.textContent = text;
@@ -360,8 +366,10 @@
     savePrefs();
     ui.brushCursor.style.display = 'none';
     if (tool === 'pointer' || tool === 'measure') showSide('scene');
-    else if (tool === 'draw' || tool === 'erase' || tool === 'fog' || tool === 'reveal') showSide('tools');
+    else if (tool === 'draw' || tool === 'erase' || tool === 'fog' || tool === 'reveal' || tool === 'pin') showSide('tools');
     else if (PLAN_TOOLS.includes(tool)) showSide('plan');
+    const fogCard = document.getElementById('fogShapeCard');
+    if (fogCard) fogCard.hidden = !(tool === 'fog' || tool === 'reveal');
     ui.board.classList.toggle('tool-plan', PLAN_TOOLS.includes(tool));
     if (tool !== 'corridor' && tool !== 'poly') {
       state.corridorPts = [];
@@ -388,15 +396,69 @@
     });
   }
 
+  function effectiveFogView() {
+    if (state.sessionView || state.sessionHold) return 'solid';
+    return state.fogView;
+  }
+
   function applyFogView() {
+    const view = effectiveFogView();
     ui.fogLayer.classList.remove('soft', 'solid', 'hidden');
-    ui.fogLayer.classList.add(state.fogView);
-    ui.fogView.value = state.fogView;
+    ui.fogLayer.classList.add(view);
+    if (ui.fogView) ui.fogView.value = state.fogView;
+    document.body.classList.toggle('session-view', state.sessionView || state.sessionHold);
+    const btn = document.getElementById('sessionViewBtn');
+    if (btn) {
+      const on = state.sessionView || state.sessionHold;
+      btn.textContent = on ? 'Вид игроков' : 'Вид мастера';
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+
+  function syncCameraControls() {
+    const cam = VTTPlay.normalizeCamera(state.scene.camera);
+    state.scene.camera = cam;
+    const follow = document.getElementById('cameraFollow');
+    const paused = document.getElementById('cameraPaused');
+    if (follow && document.activeElement !== follow) follow.checked = !!cam.follow;
+    if (paused && document.activeElement !== paused) paused.checked = !!cam.paused;
+  }
+
+  function pushCamera(persist) {
+    const cam = VTTPlay.normalizeCamera(state.scene.camera);
+    state.scene.camera = cam;
+    VTTBus.send({ type: 'camera', camera: cam });
+    if (persist) commitScene();
+  }
+
+  function syncCameraFromView(persist) {
+    if (!state.scene.camera) state.scene.camera = VTTPlay.defaultCamera();
+    const cam = state.scene.camera;
+    const rect = ui.stage.getBoundingClientRect();
+    const board = ui.board.getBoundingClientRect();
+    if (!rect.width || !board.width) return;
+    const cx = (rect.left + rect.width / 2 - board.left) / board.width;
+    const cy = (rect.top + rect.height / 2 - board.top) / board.height;
+    cam.x = clamp(cx, 0, 1);
+    cam.y = clamp(cy, 0, 1);
+    cam.zoom = Math.max(1, Number(state.zoom) || 1);
+    clearTimeout(cameraTimer);
+    cameraTimer = setTimeout(() => pushCamera(!!persist), persist ? 0 : 80);
   }
 
   function applyZoom() {
     ui.board.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
     ui.zoomReset.textContent = `${Math.round(state.zoom * 100)}%`;
+    if (state.scene.camera && state.scene.camera.follow && !state.scene.camera.paused) {
+      syncCameraFromView(false);
+    }
+  }
+
+  function setSessionView(on) {
+    state.sessionView = !!on;
+    applyFogView();
+    renderTokens().catch((error) => console.error(error));
+    paintShapes();
   }
 
   function fileKind(file) {
@@ -638,7 +700,15 @@
       name.textContent = map.name;
       name.title = map.name;
       title.appendChild(name);
-      if (map.id === state.scene.tableMapId) {
+      const eye = document.createElement('button');
+      eye.type = 'button';
+      eye.className = `map-eye${onTable ? ' on' : ''}`;
+      eye.dataset.act = 'eye';
+      eye.title = onTable ? 'Убрать со стола' : 'Показать игрокам';
+      eye.setAttribute('aria-label', eye.title);
+      eye.textContent = onTable ? '👁' : '○';
+      title.appendChild(eye);
+      if (onTable) {
         const badge = document.createElement('small');
         badge.className = 'on-table-badge';
         badge.textContent = 'на столе';
@@ -842,7 +912,9 @@
         }
       }
       VTTPaint.applyTokenStyle(wrap, token);
-      VTTPlay.syncChrome(wrap, token, 'gm');
+      VTTPlay.syncChrome(wrap, token, (state.sessionView || state.sessionHold) ? 'table' : 'gm');
+      if ((state.sessionView || state.sessionHold) && token.hidden) wrap.hidden = true;
+      else wrap.hidden = false;
 
       let row = ui.tokenList.querySelector(`[data-id="${token.id}"]`);
       if (!row) {
@@ -969,6 +1041,49 @@
     if (fresh || document.activeElement !== hp) hp.value = token.hp == null ? '' : String(token.hp);
     if (fresh || document.activeElement !== hpMax) hpMax.value = token.hpMax == null ? '' : String(token.hpMax);
     if (fresh || document.activeElement !== hpPublic) hpPublic.checked = !!token.hpPublic;
+    const tempHp = document.getElementById('tokenTempHp');
+    if (tempHp && (fresh || document.activeElement !== tempHp)) tempHp.value = token.tempHp == null ? '' : String(token.tempHp);
+    const conditions = document.getElementById('tokenConditions');
+    if (conditions) {
+      conditions.textContent = '';
+      const active = new Set(token.conditions || []);
+      VTTPlay.CONDITIONS.forEach((name) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'condition-chip';
+        button.textContent = name;
+        button.setAttribute('aria-pressed', active.has(name) ? 'true' : 'false');
+        button.addEventListener('click', () => {
+          const set = new Set(token.conditions || []);
+          if (set.has(name)) set.delete(name);
+          else set.add(name);
+          token.conditions = [...set];
+          renderTokens().catch((error) => console.error(error));
+          syncTokenEditor(token);
+          renderRoster();
+          commitScene();
+        });
+        conditions.appendChild(button);
+      });
+      const custom = document.createElement('input');
+      custom.type = 'text';
+      custom.maxLength = 40;
+      custom.placeholder = 'Своё';
+      custom.className = 'condition-custom';
+      custom.addEventListener('change', () => {
+        const name = custom.value.trim().slice(0, 40);
+        if (!name) return;
+        const set = new Set(token.conditions || []);
+        set.add(name);
+        token.conditions = [...set].slice(0, 8);
+        custom.value = '';
+        renderTokens().catch((error) => console.error(error));
+        syncTokenEditor(token);
+        renderRoster();
+        commitScene();
+      });
+      conditions.appendChild(custom);
+    }
     if (fresh || document.activeElement !== hidden) hidden.checked = !!token.hidden;
     if (fresh || document.activeElement !== locked) locked.checked = !!token.locked;
     if (back && (fresh || document.activeElement !== back)) back.checked = !!token.back;
@@ -1080,6 +1195,9 @@
     syncPlaybackControls();
     renderMapList();
     syncGridControls();
+    syncCameraControls();
+    renderPins();
+    renderRoster();
     const card = ui.mapList.querySelector(`[data-map="${id}"]`);
     if (card) card.scrollIntoView({ block: 'nearest' });
     renderRecent();
@@ -1103,13 +1221,22 @@
     else note.textContent = `Игроки видят «${table.name}»`;
   }
 
-  function showSlide() {
-    const map = currentMap();
-    if (!map || state.scene.tableMapId === map.id) return;
-    state.scene.tableMapId = map.id;
+  function setTableMap(id, forceOn) {
+    const map = mapById(id);
+    if (!map) return;
+    const on = forceOn == null ? state.scene.tableMapId !== map.id : !!forceOn;
+    state.scene.tableMapId = on ? map.id : null;
+    if (on && state.scene.camera && state.scene.camera.follow) syncCameraFromView(false);
     commitScene({ reloadMap: true, touchProject: true });
     renderMapList();
-    toast(`На столе карта «${map.name}»`);
+    updateShowButton();
+    toast(on ? `На столе карта «${map.name}»` : 'Стол без карты');
+  }
+
+  function showSlide() {
+    const map = currentMap();
+    if (!map) return;
+    setTableMap(map.id, true);
   }
 
   function selectMap(id) {
@@ -1202,6 +1329,8 @@
     }
     showMap(lastId, true);
     await commitScene();
+    const added = mapById(lastId);
+    if (added) maybeFitGrid(added).catch((error) => console.error(error));
   }
 
   async function addGrid() {
@@ -2580,12 +2709,372 @@
     };
   }
 
-  function brushMode() {
+  function brushMode(event) {
     if (state.tool === 'draw') return { layer: 'draw', erase: false, color: state.color };
     if (state.tool === 'erase') return { layer: 'draw', erase: true, color: '#000000' };
-    if (state.tool === 'fog') return { layer: 'fog', erase: false, color: '#000000' };
-    if (state.tool === 'reveal') return { layer: 'fog', erase: true, color: '#000000' };
+    if (state.tool === 'fog' || state.tool === 'reveal') {
+      let erase = state.tool === 'reveal';
+      if (event && event.altKey) erase = !erase;
+      return { layer: 'fog', erase, color: '#000000' };
+    }
     return null;
+  }
+
+  function fogUsesBrush() {
+    return state.fogShape === 'brush' || !state.fogShape;
+  }
+
+  function pushFogPoly(points, erase) {
+    const id = state.scene.currentMapId;
+    if (!id || !points || points.length < 3) return;
+    const list = ensureLayer('fog');
+    const rounded = points.map((point) => [VTTPaint.roundPoint(point[0]), VTTPaint.roundPoint(point[1])]);
+    pushHistory({ type: 'pop-fog', mapId: id });
+    list.push({ id: crypto.randomUUID(), op: 'poly', erase: !!erase, points: rounded });
+    replay();
+    commitScene();
+  }
+
+  function fogRoomAt(point) {
+    const grid = currentGrid(false) || defaultGrid();
+    const aspect = boardAspect();
+    const plan = VTTPlay.assemblePlan(state.scene, state.scene.currentMapId, grid, aspect);
+    const walls = (plan.walls || []).filter((wall) => VTTPlay.blocksSight(wall) || wall.kind === 'wall' || wall.kind === 'door' || wall.kind === 'secret');
+    const flooded = VTTPlay.floodRoom(point.x, point.y, walls, grid, aspect);
+    if (!flooded.closed || !flooded.cells.length) return null;
+    const polys = flooded.cells.map((cell) => {
+      const a = VTTPlay.fromCell(cell[0], cell[1], grid, aspect);
+      const b = VTTPlay.fromCell(cell[0] + 1, cell[1] + 1, grid, aspect);
+      return [
+        [a.x, a.y],
+        [b.x, a.y],
+        [b.x, b.y],
+        [a.x, b.y],
+      ];
+    });
+    return polys;
+  }
+
+  function syncFogShapeButtons() {
+    document.querySelectorAll('[data-fog-shape]').forEach((button) => {
+      button.setAttribute('aria-pressed', button.dataset.fogShape === state.fogShape ? 'true' : 'false');
+    });
+  }
+
+  function closeTokenMenu() {
+    const menu = document.getElementById('tokenMenu');
+    if (menu) menu.hidden = true;
+  }
+
+  function closeHpPop() {
+    const pop = document.getElementById('hpPop');
+    if (pop) pop.hidden = true;
+  }
+
+  function closeCommandPalette() {
+    const palette = document.getElementById('commandPalette');
+    if (palette) palette.hidden = true;
+  }
+
+  function openCommandPalette() {
+    const palette = document.getElementById('commandPalette');
+    const input = document.getElementById('commandInput');
+    const list = document.getElementById('commandList');
+    if (!palette || !list) return;
+    const actions = [
+      { id: 'show-map', label: 'Показать текущую карту игрокам' },
+      { id: 'camera-pause', label: 'Пауза / снять паузу камеры стола' },
+      { id: 'camera-follow', label: 'Камера стола следует / не следует' },
+      { id: 'camera-fit', label: 'Показать карту игрокам целиком' },
+      { id: 'blackout', label: 'Погасить / включить стол' },
+      { id: 'session-view', label: 'Вид как у игроков' },
+      { id: 'roster', label: 'Всё на карте' },
+      { id: 'fill-fog', label: 'Накрыть карту туманом' },
+      { id: 'clear-fog', label: 'Убрать весь туман' },
+    ];
+    list.textContent = '';
+    actions.forEach((action) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = action.label;
+      button.addEventListener('click', () => {
+        runCommand(action.id);
+        closeCommandPalette();
+      });
+      item.appendChild(button);
+      list.appendChild(item);
+    });
+    palette.hidden = false;
+    if (input) {
+      input.value = '';
+      input.focus();
+    }
+  }
+
+  function runCommand(id) {
+    if (id === 'show-map') showSlide();
+    else if (id === 'camera-pause') {
+      state.scene.camera = VTTPlay.normalizeCamera(state.scene.camera);
+      state.scene.camera.paused = !state.scene.camera.paused;
+      syncCameraControls();
+      pushCamera(true);
+    } else if (id === 'camera-follow') {
+      state.scene.camera = VTTPlay.normalizeCamera(state.scene.camera);
+      state.scene.camera.follow = !state.scene.camera.follow;
+      syncCameraControls();
+      if (state.scene.camera.follow) syncCameraFromView(true);
+      else pushCamera(true);
+    } else if (id === 'camera-fit') {
+      state.scene.camera = VTTPlay.normalizeCamera(state.scene.camera);
+      state.scene.camera.x = 0.5;
+      state.scene.camera.y = 0.5;
+      state.scene.camera.zoom = 1;
+      state.scene.camera.paused = false;
+      syncCameraControls();
+      pushCamera(true);
+      toast('Игроки видят карту целиком');
+    } else if (id === 'blackout') toggleBlackout();
+    else if (id === 'session-view') setSessionView(!state.sessionView);
+    else if (id === 'roster') {
+      showSide('scene');
+      document.getElementById('rosterSearch')?.focus();
+    } else if (id === 'fill-fog') fillFog();
+    else if (id === 'clear-fog') clearLayer('fog');
+  }
+
+  function applyHpDelta(tokens, raw) {
+    const text = String(raw || '').trim().replace(',', '.');
+    if (!text) return;
+    const relative = /^[+-]/.test(text);
+    const value = Number(text);
+    if (!Number.isFinite(value)) return;
+    tokens.forEach((token) => {
+      if (relative) {
+        const base = token.hp == null ? 0 : Number(token.hp);
+        token.hp = Math.max(0, Math.round(base + value));
+      } else {
+        token.hp = Math.max(0, Math.round(value));
+      }
+      if (token.hpMax != null) token.hp = Math.min(token.hp, Number(token.hpMax));
+      if (token.hp > 0) token.dead = false;
+    });
+    renderTokens().catch((error) => console.error(error));
+    syncTokenEditor(selectedToken());
+    renderRoster();
+    commitScene();
+  }
+
+  function openHpPop(token, anchor) {
+    const pop = document.getElementById('hpPop');
+    const input = document.getElementById('hpPopInput');
+    if (!pop || !input || !token) return;
+    const rect = anchor.getBoundingClientRect();
+    pop.style.left = `${rect.left}px`;
+    pop.style.top = `${rect.bottom + 6}px`;
+    pop.hidden = false;
+    input.value = '';
+    input.dataset.tokenId = token.id;
+    input.focus();
+  }
+
+  function openTokenMenu(event, token) {
+    const menu = document.getElementById('tokenMenu');
+    if (!menu || !token) return;
+    const selected = selectedTokens();
+    const targets = selected.some((item) => item.id === token.id) ? selected : [token];
+    if (!state.selection.includes(token.id)) selectOne(token.id);
+    menu.textContent = '';
+    const add = (label, fn) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', () => {
+        closeTokenMenu();
+        fn(targets);
+      });
+      menu.appendChild(button);
+    };
+    add(targets.some((item) => item.hidden) ? 'Показать' : 'Скрыть', (list) => {
+      const hide = !list.every((item) => item.hidden);
+      list.forEach((item) => { item.hidden = hide; });
+      renderTokens().catch((error) => console.error(error));
+      syncTokenEditor(selectedToken());
+      commitScene();
+    });
+    add(targets.some((item) => item.locked) ? 'Снять замок' : 'Замок', (list) => {
+      const lock = !list.every((item) => item.locked);
+      list.forEach((item) => { item.locked = lock; });
+      renderTokens().catch((error) => console.error(error));
+      syncTokenEditor(selectedToken());
+      commitScene();
+    });
+    add(targets.some((item) => item.back) ? 'Над сеткой' : 'Под сеткой', (list) => {
+      const back = !list.every((item) => item.back);
+      list.forEach((item) => { item.back = back; });
+      renderTokens().catch((error) => console.error(error));
+      syncTokenEditor(selectedToken());
+      commitScene();
+    });
+    add('HP −1', (list) => applyHpDelta(list, '-1'));
+    add('HP +1', (list) => applyHpDelta(list, '+1'));
+    add('Изменить HP…', (list) => openHpPop(list[0], event.target.closest('.token') || event.target));
+    VTTPlay.CONDITIONS.forEach((name) => {
+      add(name, (list) => {
+        list.forEach((item) => {
+          const set = new Set(item.conditions || []);
+          if (set.has(name)) set.delete(name);
+          else set.add(name);
+          item.conditions = [...set];
+        });
+        renderTokens().catch((error) => console.error(error));
+        syncTokenEditor(selectedToken());
+        renderRoster();
+        commitScene();
+      });
+    });
+    add('Повержен', (list) => {
+      list.forEach((item) => {
+        item.dead = true;
+        if (item.hpMax != null) item.hp = 0;
+      });
+      renderTokens().catch((error) => console.error(error));
+      syncTokenEditor(selectedToken());
+      commitScene();
+    });
+    add('Восстановить', (list) => {
+      list.forEach((item) => {
+        item.dead = false;
+        item.conditions = [];
+        if (item.hpMax != null) item.hp = item.hpMax;
+        item.tempHp = null;
+      });
+      renderTokens().catch((error) => console.error(error));
+      syncTokenEditor(selectedToken());
+      commitScene();
+    });
+    add('В инициативу', (list) => {
+      list.forEach((item) => addTurn(item.name || 'Объект', item.id));
+    });
+    add('Удалить', (list) => {
+      state.selection = list.map((item) => item.id);
+      state.selectedId = list[0] ? list[0].id : null;
+      deleteSelectedToken();
+    });
+    menu.style.left = `${event.clientX}px`;
+    menu.style.top = `${event.clientY}px`;
+    menu.hidden = false;
+  }
+
+  function renderPins() {
+    let layer = ui.markerLayer.querySelector('.pin-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.className = 'pin-layer';
+      ui.markerLayer.appendChild(layer);
+    }
+    layer.textContent = '';
+    const id = state.scene.currentMapId;
+    (state.scene.pins || []).forEach((pin) => {
+      if (!pin || pin.mapId !== id) return;
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = `map-pin-marker${pin.showOnTable ? ' on-table' : ''}`;
+      el.style.left = `${pin.x * 100}%`;
+      el.style.top = `${pin.y * 100}%`;
+      el.title = pin.title || 'Заметка';
+      el.textContent = '📍';
+      el.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (pin.noteId && typeof VTTDesk.openNote === 'function') VTTDesk.openNote(pin.noteId);
+        else toast(pin.title || 'Буллавка');
+      });
+      el.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        pin.showOnTable = !pin.showOnTable;
+        renderPins();
+        renderRoster();
+        commitScene();
+        toast(pin.showOnTable ? 'Буллавка видна игрокам' : 'Буллавка только у мастера');
+      });
+      layer.appendChild(el);
+    });
+  }
+
+  function placePin(point) {
+    if (!state.scene.currentMapId) return;
+    if (!Array.isArray(state.scene.pins)) state.scene.pins = [];
+    const pin = {
+      id: crypto.randomUUID(),
+      mapId: state.scene.currentMapId,
+      x: point.x,
+      y: point.y,
+      noteId: null,
+      title: 'Заметка',
+      showOnTable: false,
+    };
+    state.scene.pins.push(pin);
+    renderPins();
+    renderRoster();
+    commitScene();
+    toast('Буллавка поставлена. ПКМ — показать игрокам.');
+  }
+
+  function renderRoster() {
+    const host = document.getElementById('rosterList');
+    if (!host) return;
+    const query = ((document.getElementById('rosterSearch') || {}).value || '').trim().toLocaleLowerCase('ru');
+    host.textContent = '';
+    const addGroup = (title) => {
+      const head = document.createElement('div');
+      head.className = 'roster-head';
+      head.textContent = title;
+      host.appendChild(head);
+    };
+    addGroup('Объекты');
+    currentTokens().forEach((token) => {
+      const label = `${token.name || 'Объект'} ${token.hp != null ? `${token.hp}/${token.hpMax || '?'}` : ''} ${(token.conditions || []).join(' ')}`;
+      if (query && !label.toLocaleLowerCase('ru').includes(query)) return;
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'roster-row';
+      row.textContent = `${token.hidden ? 'скрыт · ' : ''}${token.name || 'Объект'}${token.hp != null ? ` · ${token.hp}/${token.hpMax || '—'}` : ''}`;
+      row.addEventListener('click', () => {
+        selectOne(token.id);
+        setTool('move');
+        showSide('tokens');
+        syncTokenEditor(token);
+      });
+      host.appendChild(row);
+    });
+    addGroup('Булавки');
+    (state.scene.pins || []).filter((pin) => pin.mapId === state.scene.currentMapId).forEach((pin) => {
+      const title = pin.title || 'Буллавка';
+      if (query && !title.toLocaleLowerCase('ru').includes(query)) return;
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'roster-row';
+      row.textContent = `${pin.showOnTable ? 'на столе · ' : ''}${title}`;
+      row.addEventListener('click', () => {
+        showView('notes');
+        if (pin.noteId && typeof VTTDesk.openNote === 'function') VTTDesk.openNote(pin.noteId);
+        else toast(title);
+      });
+      host.appendChild(row);
+    });
+  }
+
+  async function maybeFitGrid(map) {
+    if (!map || !map.url || mapIsVideo(map)) return;
+    if (state.scene.grids && state.scene.grids[map.id]) return;
+    const suggestion = await VTTGridFit.suggestFromUrl(map.url);
+    if (!suggestion || suggestion.confidence < 0.25) return;
+    pendingGridFit = { mapId: map.id, grid: suggestion };
+    const modal = document.getElementById('gridFitModal');
+    const text = document.getElementById('gridFitText');
+    if (text) text.textContent = `Похоже, на карте около ${suggestion.cols} клеток по ширине. Принять сетку?`;
+    if (modal) modal.hidden = false;
   }
 
   function pushHistory(entry) {
@@ -2672,8 +3161,8 @@
     tokens.forEach((token) => followChildren(token, dx, dy, skip));
   }
 
-  function beginStroke(point) {
-    const mode = brushMode();
+  function beginStroke(point, event) {
+    const mode = brushMode(event);
     if (!mode || !state.scene.currentMapId) return;
     stroke = {
       id: crypto.randomUUID(),
@@ -2894,10 +3383,12 @@
   function paintShapes() {
     if (!ui.shapeLayer.width) return;
     const id = state.scene.currentMapId;
-    const list = (state.scene.templates || []).filter((item) => item.mapId === id);
-    if (state.draft && state.draft.mapId === id) list.push(state.draft);
+    const gm = !(state.sessionView || state.sessionHold);
+    let list = (state.scene.templates || []).filter((item) => item.mapId === id);
+    if (!gm) list = list.filter((item) => item.shown);
+    if (gm && state.draft && state.draft.mapId === id) list.push(state.draft);
     VTTPlay.paintShapes(shapeCtx, list, {
-      gm: true,
+      gm,
       grid: currentGrid(false) || defaultGrid(),
       aspect: boardAspect(),
     });
@@ -3069,6 +3560,24 @@
         commitScene();
       });
       row.append(mark, name, secret, remove);
+      row.addEventListener('click', (event) => {
+        if (event.target.closest('input, button')) return;
+        if (!item.tokenId) return;
+        const token = state.scene.tokens.find((entry) => entry.id === item.tokenId);
+        if (!token) return;
+        if (token.mapId && token.mapId !== state.scene.currentMapId) showMap(token.mapId, true);
+        selectOne(token.id);
+        setTool('move');
+        state.zoom = Math.max(state.zoom, 1.4);
+        const rect = ui.stage.getBoundingClientRect();
+        const board = ui.board.getBoundingClientRect();
+        if (rect.width && board.width) {
+          state.panX += (rect.left + rect.width / 2) - (board.left + token.x * board.width);
+          state.panY += (rect.top + rect.height / 2) - (board.top + token.y * board.height);
+          applyZoom();
+        }
+        renderTokens().catch((error) => console.error(error));
+      });
       host.appendChild(row);
     });
   }
@@ -4609,6 +5118,10 @@
       if (startGridDrag(event)) return;
       const point = pointerNorm(event);
       if (!point) return;
+      if (state.tool === 'pin') {
+        placePin(point);
+        return;
+      }
       if (state.tool === 'pointer') {
         placePointer(point);
         return;
@@ -4621,9 +5134,29 @@
         beginPlanPointer(event, point);
         return;
       }
-      if (!brushMode()) return;
+      const mode = brushMode(event);
+      if (!mode) return;
+      if ((state.tool === 'fog' || state.tool === 'reveal') && state.fogShape === 'room') {
+        const polys = fogRoomAt(point);
+        if (!polys) {
+          toast('Кликните внутри комнаты с чертежом стен.');
+          return;
+        }
+        polys.forEach((poly) => pushFogPoly(poly, mode.erase));
+        return;
+      }
+      if ((state.tool === 'fog' || state.tool === 'reveal') && (state.fogShape === 'rect' || state.fogShape === 'lasso')) {
+        fogDraft = {
+          shape: state.fogShape,
+          erase: mode.erase,
+          start: point,
+          points: [[point.x, point.y]],
+        };
+        try { ui.pointerLayer.setPointerCapture(event.pointerId); } catch (err) { /* ignore */ }
+        return;
+      }
       try { ui.pointerLayer.setPointerCapture(event.pointerId); } catch (err) { /* указатель уже захвачен или событие синтетическое */ }
-      beginStroke(point);
+      beginStroke(point, event);
     });
     ui.pointerLayer.addEventListener('pointermove', (event) => {
       moveBrushCursor(event);
@@ -4636,12 +5169,48 @@
           paintPlanLayer();
         }
       }
+      if (fogDraft) {
+        const point = pointerNorm(event);
+        if (!point) return;
+        if (fogDraft.shape === 'lasso') fogDraft.points.push([point.x, point.y]);
+        fogDraft.current = point;
+        return;
+      }
       if (!stroke) return;
       const point = pointerNorm(event);
       if (point) extendStroke(point);
     });
-    ui.pointerLayer.addEventListener('pointerup', endStroke);
-    ui.pointerLayer.addEventListener('pointercancel', endStroke);
+    const finishFogShape = (event) => {
+      if (!fogDraft) return;
+      const point = pointerNorm(event) || fogDraft.current || fogDraft.start;
+      let points = [];
+      if (fogDraft.shape === 'rect') {
+        const grid = currentGrid(false);
+        let x1 = fogDraft.start.x;
+        let y1 = fogDraft.start.y;
+        let x2 = point.x;
+        let y2 = point.y;
+        if (grid && grid.enabled) {
+          const a = VTTPlay.snapCorner(x1, y1, grid, boardAspect());
+          const b = VTTPlay.snapCorner(x2, y2, grid, boardAspect());
+          x1 = a.x; y1 = a.y; x2 = b.x; y2 = b.y;
+        }
+        points = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+      } else {
+        points = fogDraft.points.concat([[point.x, point.y]]);
+      }
+      const erase = event && event.altKey ? !fogDraft.erase : fogDraft.erase;
+      fogDraft = null;
+      pushFogPoly(points, erase);
+    };
+    ui.pointerLayer.addEventListener('pointerup', (event) => {
+      if (fogDraft) finishFogShape(event);
+      else endStroke();
+    });
+    ui.pointerLayer.addEventListener('pointercancel', () => {
+      fogDraft = null;
+      endStroke();
+    });
     ui.stage.addEventListener('pointermove', moveBrushCursor);
     ui.stage.addEventListener('pointerleave', () => {
       ui.brushCursor.style.display = 'none';
@@ -4669,11 +5238,37 @@
   }
 
   function bindTokens() {
+    const onTokenMenu = (event) => {
+      const wrap = event.target.closest('.token');
+      if (!wrap) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const token = state.scene.tokens.find((item) => item.id === wrap.dataset.id);
+      if (!token) return;
+      openTokenMenu(event, token);
+    };
+    ui.tokenLayer.addEventListener('contextmenu', onTokenMenu);
+    ui.backLayer.addEventListener('contextmenu', onTokenMenu);
+    const onHpClick = (event) => {
+      const bar = event.target.closest('.token-hp');
+      if (!bar) return;
+      const wrap = event.target.closest('.token');
+      if (!wrap) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const token = state.scene.tokens.find((item) => item.id === wrap.dataset.id);
+      if (!token) return;
+      selectOne(token.id);
+      openHpPop(token, bar);
+    };
+    ui.tokenLayer.addEventListener('click', onHpClick);
+    ui.backLayer.addEventListener('click', onHpClick);
     const onTokenDown = (event) => {
       if (startGridDrag(event)) return;
       if (state.tool !== 'move' || event.button !== 0) return;
       const wrap = event.target.closest('.token');
       if (!wrap) return;
+      if (event.target.closest('.token-hp')) return;
       event.preventDefault();
       event.stopPropagation();
       const token = state.scene.tokens.find((item) => item.id === wrap.dataset.id);
@@ -4880,7 +5475,6 @@
   function bindKeys() {
     window.addEventListener('keydown', (event) => {
       const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName);
-      if (event.code === 'Space' && !typing) state.spaceDown = true;
       if (!ui.modal.hidden && event.key === 'Escape') {
         ui.modalCancel.click();
         return;
@@ -4889,6 +5483,21 @@
       if (projectMenu && !projectMenu.hidden && event.key === 'Escape') {
         closeProjectMenu();
         return;
+      }
+      if (event.key === 'Escape') {
+        const palette = document.getElementById('commandPalette');
+        if (palette && !palette.hidden) {
+          closeCommandPalette();
+          return;
+        }
+        if (document.getElementById('tokenMenu') && !document.getElementById('tokenMenu').hidden) {
+          closeTokenMenu();
+          return;
+        }
+        if (document.getElementById('hpPop') && !document.getElementById('hpPop').hidden) {
+          closeHpPop();
+          return;
+        }
       }
       const repeatable = event.key.startsWith('Arrow') || event.code === 'BracketLeft' || event.code === 'BracketRight';
       if (event.repeat && !repeatable) return;
@@ -4907,6 +5516,13 @@
         showView('dice');
         const total = VTTDesk.roll();
         react('Ctrl+Enter', total == null ? 'Кубики' : `Бросок: ${total}`, document.querySelector('[data-tab="dice"]'));
+        return;
+      }
+      if (event.code === 'Space' && !typing && ui.modal.hidden) {
+        event.preventDefault();
+        const palette = document.getElementById('commandPalette');
+        if (palette && !palette.hidden) closeCommandPalette();
+        else openCommandPalette();
         return;
       }
       if (typing || !ui.modal.hidden) return;
@@ -4945,6 +5561,16 @@
         }
         return;
       }
+      if (event.code === 'Tab') {
+        event.preventDefault();
+        showView('table');
+        showSide('scene');
+        const search = document.getElementById('rosterSearch');
+        if (search) search.focus();
+        renderRoster();
+        react('Tab', 'Всё на карте', document.getElementById('rosterBox'));
+        return;
+      }
       if (event.code === 'KeyP') {
         showView('table');
         setTool('pointer');
@@ -4960,8 +5586,12 @@
         savePrefs();
         react('M', state.snap ? 'Прилипание включено' : 'Прилипание выключено', snap);
       } else if (event.code === 'KeyH') {
-        toggleBlackout();
-        react('H', state.scene.blackout ? 'Стол погашен' : 'Стол включён', document.getElementById('blackoutBtn'));
+        event.preventDefault();
+        state.sessionHold = true;
+        applyFogView();
+        renderTokens().catch((error) => console.error(error));
+        paintShapes();
+        react('H', 'Превью игроков', document.getElementById('sessionViewBtn'));
       } else if (event.code === 'KeyT') {
         stepTurn(1);
         react('T', 'Следующий ход', document.getElementById('initiativeNext'));
@@ -4981,14 +5611,16 @@
         setTool('draw');
         react('B', 'Кисть', document.querySelector('[data-tool="draw"]'));
       } else if (event.code === 'KeyE') {
-        setTool('erase');
-        react('E', 'Ластик', document.querySelector('[data-tool="erase"]'));
-      } else if (event.code === 'KeyF') {
-        setTool('fog');
-        react('F', 'Туман', document.querySelector('[data-tool="fog"]'));
-      } else if (event.code === 'KeyR') {
         setTool('reveal');
-        react('R', 'Стереть туман', document.querySelector('[data-tool="reveal"]'));
+        react('E', 'Стереть туман', document.querySelector('[data-tool="reveal"]'));
+      } else if (event.code === 'KeyF') {
+        if (state.tool === 'fog') setTool('reveal');
+        else if (state.tool === 'reveal') setTool('fog');
+        else setTool('fog');
+        react('F', state.tool === 'reveal' ? 'Открыть туман' : 'Туман', document.querySelector(`[data-tool="${state.tool}"]`));
+      } else if (event.code === 'KeyR') {
+        setTool('erase');
+        react('R', 'Ластик', document.querySelector('[data-tool="erase"]'));
       } else if (event.code === 'KeyW') {
         showView('table');
         setTool('wall');
@@ -5007,16 +5639,22 @@
         react('J', 'Пол', document.querySelector('[data-tool="floor"]'));
       } else if (event.code === 'KeyD') {
         showView('table');
-        setTool('door');
-        react('D', 'Дверь', document.getElementById('doorTool'));
+        setSessionView(!state.sessionView);
+        react('D', state.sessionView ? 'Вид игроков' : 'Вид мастера', document.getElementById('sessionViewBtn'));
       } else if (event.code === 'Enter' && (state.tool === 'corridor' || state.tool === 'poly')) {
         event.preventDefault();
         finishCorridor();
       } else if (event.code === 'KeyG') {
+        showView('table');
+        showSide('grid');
         const grid = currentGrid(true);
         if (!grid) return;
-        updateGrid({ enabled: !grid.enabled });
-        react('G', grid.enabled ? 'Сетка включена' : 'Сетка выключена', document.getElementById('gridOn'));
+        if (!event.shiftKey) {
+          updateGrid({ enabled: !grid.enabled });
+          react('G', grid.enabled ? 'Сетка включена' : 'Сетка выключена', document.getElementById('gridOn'));
+        } else {
+          react('G', 'Клетки', document.getElementById('gridSection'));
+        }
       } else if (event.code === 'BracketLeft' || event.code === 'BracketRight') {
         const up = event.code === 'BracketRight';
         if (state.tool === 'corridor') {
@@ -5105,7 +5743,12 @@
       }
     });
     window.addEventListener('keyup', (event) => {
-      if (event.code === 'Space') state.spaceDown = false;
+      if (event.code === 'KeyH' && state.sessionHold) {
+        state.sessionHold = false;
+        applyFogView();
+        renderTokens().catch((error) => console.error(error));
+        paintShapes();
+      }
     });
   }
 
@@ -5344,6 +5987,7 @@
       else if (action === 'up') moveMap(id, -1);
       else if (action === 'down') moveMap(id, 1);
       else if (action === 'rename') renameMap(id);
+      else if (action === 'eye') setTableMap(id);
       else selectMap(id);
     });
     const publishFromMaps = (event) => {
@@ -5438,6 +6082,8 @@
     if (next.mapPaused == null) next.mapPaused = false;
     if (next.mapSound == null) next.mapSound = false;
     if (next.tableMapId === undefined) next.tableMapId = next.currentMapId || null;
+    next.camera = VTTPlay.normalizeCamera(next.camera);
+    next.pins = VTTPlay.normalizePins(next.pins);
     if (!Array.isArray(next.templates)) next.templates = [];
     next.templates = next.templates.map((item) => {
       const kinds = ['line', 'cone', 'circle', 'square'];
@@ -6125,6 +6771,101 @@
     document.getElementById('clearDraw').addEventListener('click', () => clearLayer('draw'));
     document.getElementById('clearFog').addEventListener('click', () => clearLayer('fog'));
     document.getElementById('fillFog').addEventListener('click', fillFog);
+    document.querySelectorAll('[data-fog-shape]').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.fogShape = button.dataset.fogShape || 'brush';
+        syncFogShapeButtons();
+        if (state.tool !== 'fog' && state.tool !== 'reveal') setTool('fog');
+      });
+    });
+    syncFogShapeButtons();
+    const sessionBtn = document.getElementById('sessionViewBtn');
+    if (sessionBtn) sessionBtn.addEventListener('click', () => setSessionView(!state.sessionView));
+    const cameraFollow = document.getElementById('cameraFollow');
+    if (cameraFollow) {
+      cameraFollow.addEventListener('change', () => {
+        state.scene.camera = VTTPlay.normalizeCamera(state.scene.camera);
+        state.scene.camera.follow = cameraFollow.checked;
+        if (cameraFollow.checked) syncCameraFromView(true);
+        else pushCamera(true);
+      });
+    }
+    const cameraPaused = document.getElementById('cameraPaused');
+    if (cameraPaused) {
+      cameraPaused.addEventListener('change', () => {
+        state.scene.camera = VTTPlay.normalizeCamera(state.scene.camera);
+        state.scene.camera.paused = cameraPaused.checked;
+        pushCamera(true);
+      });
+    }
+    const cameraFit = document.getElementById('cameraFitAll');
+    if (cameraFit) cameraFit.addEventListener('click', () => runCommand('camera-fit'));
+    const rosterSearch = document.getElementById('rosterSearch');
+    if (rosterSearch) rosterSearch.addEventListener('input', () => renderRoster());
+    const hpPopInput = document.getElementById('hpPopInput');
+    if (hpPopInput) {
+      hpPopInput.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        const token = state.scene.tokens.find((item) => item.id === hpPopInput.dataset.tokenId);
+        if (token) applyHpDelta([token], hpPopInput.value);
+        closeHpPop();
+      });
+    }
+    document.getElementById('tokenKill')?.addEventListener('click', () => {
+      selectedTokens().forEach((item) => {
+        item.dead = true;
+        if (item.hpMax != null) item.hp = 0;
+      });
+      renderTokens().catch((error) => console.error(error));
+      syncTokenEditor(selectedToken());
+      renderRoster();
+      commitScene();
+    });
+    document.getElementById('tokenReset')?.addEventListener('click', () => {
+      selectedTokens().forEach((item) => {
+        item.dead = false;
+        item.conditions = [];
+        if (item.hpMax != null) item.hp = item.hpMax;
+        item.tempHp = null;
+      });
+      renderTokens().catch((error) => console.error(error));
+      syncTokenEditor(selectedToken());
+      renderRoster();
+      commitScene();
+    });
+    document.getElementById('gridFitOk')?.addEventListener('click', () => {
+      if (pendingGridFit) {
+        if (!state.scene.grids) state.scene.grids = {};
+        state.scene.grids[pendingGridFit.mapId] = Object.assign(defaultGrid(), {
+          enabled: true,
+          type: 'square',
+          cols: pendingGridFit.grid.cols,
+          offsetX: pendingGridFit.grid.offsetX || 0,
+          offsetY: pendingGridFit.grid.offsetY || 0,
+        });
+        syncGridControls();
+        paintGrid();
+        commitScene();
+        toast('Сетка подогнана');
+      }
+      pendingGridFit = null;
+      const modal = document.getElementById('gridFitModal');
+      if (modal) modal.hidden = true;
+    });
+    document.getElementById('gridFitCancel')?.addEventListener('click', () => {
+      pendingGridFit = null;
+      const modal = document.getElementById('gridFitModal');
+      if (modal) modal.hidden = true;
+    });
+    document.addEventListener('pointerdown', (event) => {
+      const menu = document.getElementById('tokenMenu');
+      if (menu && !menu.hidden && !event.target.closest('#tokenMenu')) closeTokenMenu();
+      const pop = document.getElementById('hpPop');
+      if (pop && !pop.hidden && !event.target.closest('#hpPop, .token-hp')) closeHpPop();
+      const palette = document.getElementById('commandPalette');
+      if (palette && !palette.hidden && !event.target.closest('#commandPalette')) closeCommandPalette();
+    });
     document.getElementById('deleteToken').addEventListener('click', deleteSelectedToken);
     document.getElementById('duplicateToken').addEventListener('click', () => duplicateSelected());
     document.getElementById('tokenNote').addEventListener('input', () => {
@@ -6216,15 +6957,20 @@
       if (!token) return;
       const hp = document.getElementById('tokenHp').value;
       const hpMax = document.getElementById('tokenHpMax').value;
+      const temp = document.getElementById('tokenTempHp');
       token.hp = hp === '' ? null : Math.max(0, Math.round(Number(hp) || 0));
       token.hpMax = hpMax === '' ? null : Math.max(0, Math.round(Number(hpMax) || 0));
       token.hpPublic = document.getElementById('tokenHpPublic').checked;
+      if (temp) token.tempHp = temp.value === '' ? null : Math.max(0, Math.round(Number(temp.value) || 0));
+      if (token.hp > 0) token.dead = false;
       renderTokens();
+      renderRoster();
       commitScene();
     };
     document.getElementById('tokenHp').addEventListener('change', saveHp);
     document.getElementById('tokenHpMax').addEventListener('change', saveHp);
     document.getElementById('tokenHpPublic').addEventListener('change', saveHp);
+    document.getElementById('tokenTempHp')?.addEventListener('change', saveHp);
     document.getElementById('tokenHidden').addEventListener('change', () => {
       const on = document.getElementById('tokenHidden').checked;
       selectedTokens().forEach((token) => { token.hidden = on; });
@@ -6474,6 +7220,9 @@
     await loadLibrary();
     const initial = mapById(state.scene.currentMapId) ? state.scene.currentMapId : (orderedMaps()[0] || {}).id;
     showMap(initial || null, false);
+    syncCameraControls();
+    syncFogShapeButtons();
+    applyFogView();
     syncBlackout();
     state.ready = true;
     if (tableKnown) commitScene();
